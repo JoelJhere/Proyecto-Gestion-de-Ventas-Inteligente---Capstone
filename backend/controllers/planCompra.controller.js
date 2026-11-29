@@ -3,22 +3,95 @@ import { parsearFechaVencimiento, agregarStockALote } from '../utils/lotes.util.
 
 const prisma = new PrismaClient();
 
-// 1. Obtener todos los planes de compra (SOLO DE LA BODEGA ACTUAL)
+// 1. Obtener planes de compra (Soporta carga bajo demanda ?estado=PENDIENTE | RECIBIDO + resumen SQL)
 export const obtenerPlanes = async (req, res) => {
   const negocioId = req.user.negocioId;
+  const estadoQuery = typeof req.query.estado === 'string' ? req.query.estado.toUpperCase() : '';
+  const esEstadoValido = estadoQuery === 'PENDIENTE' || estadoQuery === 'RECIBIDO';
 
   try {
-    const planes = await prisma.planCompra.findMany({
-      where: { negocioId },
-      include: {
-        proveedor: true,
+    const filtroWhere = {
+      negocioId,
+      ...(esEstadoValido ? { estado: estadoQuery } : {})
+    };
+
+    const orden = estadoQuery === 'RECIBIDO'
+      ? [{ fechaRecibido: 'desc' }, { fechaCreacion: 'desc' }]
+      : [{ fechaCreacion: 'desc' }];
+
+    const consultaPlanes = prisma.planCompra.findMany({
+      where: filtroWhere,
+      select: {
+        id: true,
+        fechaCreacion: true,
+        fechaEsperada: true,
+        fechaRecibido: true,
+        estado: true,
+        totalEsperado: true,
+        totalReal: true,
+        proveedorId: true,
+        proveedor: {
+          select: { id: true, nombre: true, ruc: true }
+        },
         detalles: {
-          include: { producto: true }
+          select: {
+            id: true,
+            productoId: true,
+            cantidadEsperada: true,
+            cantidadRecibida: true,
+            precioCompra: true,
+            fechaVencimiento: true,
+            producto: {
+              select: { id: true, nombre: true, codigo: true }
+            }
+          }
         }
       },
-      orderBy: { fechaCreacion: 'desc' }
+      orderBy: orden
     });
-    res.json(planes);
+
+    // Si no se especificó ?estado, mantenemos compatibilidad devolviendo el arreglo directo
+    if (!esEstadoValido) {
+      const planes = await consultaPlanes;
+      return res.json(planes);
+    }
+
+    // Ejecutamos en paralelo los planes del apartado activo y el resumen agregado en BD
+    const [planes, agrupados] = await Promise.all([
+      consultaPlanes,
+      prisma.planCompra.groupBy({
+        by: ['estado'],
+        where: { negocioId },
+        _count: { id: true },
+        _sum: {
+          totalEsperado: true,
+          totalReal: true
+        }
+      })
+    ]);
+
+    let pendientes = 0;
+    let recibidos = 0;
+    let inversionTotal = 0;
+
+    for (const grupo of agrupados) {
+      if (grupo.estado === 'PENDIENTE') {
+        pendientes = grupo._count.id;
+        inversionTotal += Number(grupo._sum.totalEsperado || 0);
+      } else if (grupo.estado === 'RECIBIDO') {
+        recibidos = grupo._count.id;
+        inversionTotal += Number(grupo._sum.totalReal || 0);
+      }
+    }
+
+    return res.json({
+      planes,
+      resumen: {
+        pendientes,
+        recibidos,
+        inversionTotal
+      }
+    });
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener planes', error: error.message });
   }

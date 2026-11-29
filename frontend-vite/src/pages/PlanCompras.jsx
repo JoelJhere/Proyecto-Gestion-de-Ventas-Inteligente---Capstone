@@ -1,10 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   FaPlus, FaMinus, FaCheck, FaTimes, FaClipboardList, FaTruck, 
   FaCalendarAlt, FaTrash, FaSearch, FaInfoCircle, 
-  FaExclamationTriangle, FaMoneyBillWave, FaChevronDown,
-  FaGift, FaBan, FaUndo
+  FaExclamationTriangle, FaMoneyBillWave, FaChevronLeft, FaChevronRight,
+  FaHistory, FaGift, FaBan, FaUndo
 } from 'react-icons/fa';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -47,18 +47,27 @@ const formatearFechaCorta = (iso) => {
 };
 
 export default function PlanCompras() {
-  const BLOQUE_CARGA = 30;
   const LIMITE_DROPDOWN = 30;
 
-  const [planes, setPlanes] = useState([]);
-  const [proveedores, setProveedores] = useState([]);
-  const [productos, setProductos] = useState([]);
+  // Estados separados por apartado (carga bajo demanda para escalar a cientos de recibidos)
+  const [planesPendientesLista, setPlanesPendientesLista] = useState([]);
+  const [planesRecibidosLista, setPlanesRecibidosLista] = useState([]);
+  const [recibidosCargados, setRecibidosCargados] = useState(false);
+  const [resumen, setResumen] = useState({ pendientes: 0, recibidos: 0, inversionTotal: 0 });
   const [isLoading, setIsLoading] = useState(true);
 
-  // Filtros y paginación progresiva (30 en 30)
+  // Catálogos cargados bajo demanda al abrir "Nuevo Plan de Compra"
+  const [proveedores, setProveedores] = useState([]);
+  const [productos, setProductos] = useState([]);
+  const [catalogosCargados, setCatalogosCargados] = useState(false);
+  const [isLoadingCatalogos, setIsLoadingCatalogos] = useState(false);
+
+  // Apartado activo (PENDIENTE por defecto | RECIBIDO historial) y paginación
   const [busquedaPlan, setBusquedaPlan] = useState('');
-  const [filtroEstado, setFiltroEstado] = useState('TODOS'); // TODOS | PENDIENTE | RECIBIDO
-  const [limiteVisible, setLimiteVisible] = useState(BLOQUE_CARGA);
+  const [filtroEstado, setFiltroEstado] = useState('PENDIENTE');
+  const [paginaActual, setPaginaActual] = useState(1);
+  const [itemsPorPagina, setItemsPorPagina] = useState(20);
+  const listaPlanesRef = useRef(null);
 
   // Candado síncrono anti-spam / doble clic
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -78,7 +87,7 @@ export default function PlanCompras() {
   // Estados para los Buscadores Inteligentes dentro del Modal Crear
   const [busquedaProv, setBusquedaProv] = useState('');
   const [showProvDropdown, setShowProvDropdown] = useState(false);
-  
+
   const [busquedaProd, setBusquedaProd] = useState('');
   const [showProdDropdown, setShowProdDropdown] = useState(false);
 
@@ -103,28 +112,91 @@ export default function PlanCompras() {
   const usuario = JSON.parse(localStorage.getItem('user') || '{}');
   const isAdmin = usuario.rol === 'ADMIN';
 
-  const cargarDatos = async () => {
+  const aplicarRespuestaPlanes = useCallback((data, estadoObjetivo) => {
+    // Soporte compatible con respuesta optimizada { planes, resumen } o arreglo plano
+    if (Array.isArray(data)) {
+      const pendientes = data.filter(p => p.estado === 'PENDIENTE');
+      const recibidos = data.filter(p => p.estado === 'RECIBIDO');
+      setPlanesPendientesLista(pendientes);
+      setPlanesRecibidosLista(recibidos);
+      setRecibidosCargados(true);
+      setResumen({
+        pendientes: pendientes.length,
+        recibidos: recibidos.length,
+        inversionTotal: data.reduce(
+          (acc, p) => acc + Number(p.estado === 'RECIBIDO' ? p.totalReal : p.totalEsperado || 0),
+          0
+        )
+      });
+    } else {
+      const lista = Array.isArray(data?.planes) ? data.planes : [];
+      if (estadoObjetivo === 'PENDIENTE') {
+        setPlanesPendientesLista(lista);
+      } else {
+        setPlanesRecibidosLista(lista);
+        setRecibidosCargados(true);
+      }
+      if (data?.resumen) {
+        setResumen(data.resumen);
+      }
+    }
+  }, []);
+
+  // Carga solo el apartado solicitado (?estado=PENDIENTE o ?estado=RECIBIDO)
+  const cargarPlanesPorEstado = useCallback(async (estadoObjetivo) => {
     setIsLoading(true);
     try {
-      const [resPlanes, resProv, resProd] = await Promise.all([
-        axios.get('/planes-compra'),
-        axios.get('/proveedores'),
-        axios.get('/productos')
-      ]);
-
-      setPlanes(resPlanes.data);
-      setProveedores(resProv.data);
-      setProductos(resProd.data);
+      const res = await axios.get('/planes-compra', {
+        params: { estado: estadoObjetivo }
+      });
+      aplicarRespuestaPlanes(res.data, estadoObjetivo);
     } catch (error) {
-      console.error('Error al cargar datos de compras:', error);
+      console.error('Error al cargar planes de compra:', error);
       toast.error('Ocurrió un error al cargar los planes de compra.', { id: 'plan-carga' });
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [aplicarRespuestaPlanes]);
 
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { cargarDatos(); }, []);
+  // Carga diferida de proveedores y productos solo cuando el admin crea un plan
+  const cargarCatalogosModal = useCallback(async (forzar = false) => {
+    if (catalogosCargados && !forzar) return;
+    setIsLoadingCatalogos(true);
+    try {
+      const [resProv, resProd] = await Promise.all([
+        axios.get('/proveedores'),
+        axios.get('/productos')
+      ]);
+      setProveedores(resProv.data);
+      setProductos(resProd.data);
+      setCatalogosCargados(true);
+    } catch (error) {
+      console.error('Error al cargar proveedores/productos:', error);
+      toast.error('No se pudo cargar el catálogo de productos y proveedores.', { id: 'plan-cat' });
+    } finally {
+      setIsLoadingCatalogos(false);
+    }
+  }, [catalogosCargados]);
+
+  // Al entrar al módulo, solo se descargan los PENDIENTES (rápido y ligero)
+  useEffect(() => {
+    let activo = true;
+    axios.get('/planes-compra', { params: { estado: 'PENDIENTE' } })
+      .then((res) => {
+        if (activo) aplicarRespuestaPlanes(res.data, 'PENDIENTE');
+      })
+      .catch((error) => {
+        console.error('Error al cargar planes de compra:', error);
+        if (activo) toast.error('Ocurrió un error al cargar los planes de compra.', { id: 'plan-carga' });
+      })
+      .finally(() => {
+        if (activo) setIsLoading(false);
+      });
+
+    return () => {
+      activo = false;
+    };
+  }, [aplicarRespuestaPlanes]);
 
   // Cierre confiable de desplegables al tocar fuera (evita fallos en tablets)
   useEffect(() => {
@@ -140,6 +212,20 @@ export default function PlanCompras() {
     return () => document.removeEventListener('mousedown', manejarClicExterno);
   }, []);
 
+  const cambiarApartado = (nuevoEstado) => {
+    if (filtroEstado === nuevoEstado) return;
+    setFiltroEstado(nuevoEstado);
+    setPaginaActual(1);
+    if (nuevoEstado === 'RECIBIDO' && !recibidosCargados) {
+      cargarPlanesPorEstado('RECIBIDO');
+    }
+  };
+
+  const abrirModalCrear = () => {
+    setIsCreateModalOpen(true);
+    cargarCatalogosModal(false);
+  };
+
   // --- LÓGICA DE FILTROS INTELIGENTES EN MODAL CREAR ---
   const qProv = busquedaProv.trim().toLowerCase();
   const proveedoresFiltrados = proveedores.filter(p =>
@@ -147,7 +233,7 @@ export default function PlanCompras() {
     (p.ruc && p.ruc.includes(qProv))
   ).slice(0, LIMITE_DROPDOWN);
 
-  // Si es regalo/oferta, permitimos elegir cualquier producto del catálogo (ej. compras aguas y te regalan gaseosas)
+  // Si es regalo/oferta, permitimos elegir cualquier producto del catálogo
   const productosBaseModal = (formData.proveedorId && !itemTemp.esRegalo)
     ? productos.filter(p => p.proveedorId === parseInt(formData.proveedorId, 10))
     : productos;
@@ -188,7 +274,6 @@ export default function PlanCompras() {
       }
     }
 
-    // Llevamos el foco directo a Cantidad para acelerar la carga
     setTimeout(() => {
       cantidadInputRef.current?.focus();
     }, 50);
@@ -224,7 +309,6 @@ export default function PlanCompras() {
     const prodSeleccionado = productos.find(p => p.id === prodIdNum);
 
     setFormData(prev => {
-      // Solo suma si coincide producto Y el mismo tipo (pagado con pagado, regalo con regalo)
       const yaExiste = prev.detalles.some(d => d.productoId === prodIdNum && Boolean(d.esRegalo) === esRegalo);
       if (yaExiste) {
         toast.success(
@@ -326,7 +410,9 @@ export default function PlanCompras() {
       setBusquedaProv('');
       setBusquedaProd('');
       setItemTemp({ productoId: '', cantidadEsperada: '', precioCompra: '', esRegalo: false });
-      cargarDatos();
+      setFiltroEstado('PENDIENTE');
+      setPaginaActual(1);
+      await cargarPlanesPorEstado('PENDIENTE');
     } catch (error) {
       toast.error(error.response?.data?.message || 'Error al guardar el plan de compra.', { id: 'plan-accion' });
     } finally {
@@ -335,7 +421,7 @@ export default function PlanCompras() {
     }
   };
 
-  // --- LÓGICA DE RECEPCIÓN (SOLO DISMINUIR O MARCAR SIN STOCK) ---
+  // --- LÓGICA DE RECEPCIÓN (SOLO DISMINUIR O MARCAR SIN STOCK + FECHA VENCIMIENTO) ---
   const abrirModalRecibir = (plan) => {
     if (accionEnCursoRef.current) return;
     setReceivingPlan(plan);
@@ -360,7 +446,6 @@ export default function PlanCompras() {
     ));
   };
 
-  // Clamped estrictamente entre 0 y cantidadEsperada (no se puede aumentar sobre lo pedido)
   const actualizarCantidadRecibida = (detalleId, valor) => {
     setDetallesRecibidos(prev => prev.map(item => {
       if (item.detalleId !== detalleId) return item;
@@ -410,7 +495,6 @@ export default function PlanCompras() {
     })));
   };
 
-  // Totales en tiempo real de lo que realmente llegó
   const totalRealCalculado = detallesRecibidos.reduce(
     (sum, item) => sum + ((parseInt(item.cantidadRecibida, 10) || 0) * parseFloat(item.precioCompra || 0)),
     0
@@ -456,7 +540,10 @@ export default function PlanCompras() {
       toast.success('Pedido recibido. Inventario y caja actualizados.', { id: 'plan-accion' });
       setConfirmDialog(false);
       setReceivingPlan(null);
-      cargarDatos();
+      // Invalidamos cachés para que Recibidos y los stocks del modal reflejen los cambios al abrirlos
+      setRecibidosCargados(false);
+      setCatalogosCargados(false);
+      await cargarPlanesPorEstado('PENDIENTE');
     } catch (error) {
       toast.error(error.response?.data?.message || 'Error al procesar la recepción.', { id: 'plan-accion' });
     } finally {
@@ -465,10 +552,10 @@ export default function PlanCompras() {
     }
   };
 
-  // Filtros y paginación progresiva de los planes (30 en 30)
+  // --- FILTRADO Y PAGINACIÓN DEL APARTADO ACTIVO ---
+  const listaActiva = filtroEstado === 'PENDIENTE' ? planesPendientesLista : planesRecibidosLista;
   const qPlan = busquedaPlan.trim().toLowerCase();
-  const planesFiltrados = planes.filter(plan => {
-    if (filtroEstado !== 'TODOS' && plan.estado !== filtroEstado) return false;
+  const planesFiltrados = listaActiva.filter(plan => {
     if (!qPlan) return true;
     return (
       String(plan.id).includes(qPlan) ||
@@ -477,17 +564,18 @@ export default function PlanCompras() {
     );
   });
 
-  const planesVisibles = planesFiltrados.slice(0, limiteVisible);
-  const restantesPorCargar = planesFiltrados.length - planesVisibles.length;
-  const hayFiltrosActivos = Boolean(qPlan) || filtroEstado !== 'TODOS';
+  const totalPaginas = Math.max(1, Math.ceil(planesFiltrados.length / itemsPorPagina));
+  const paginaSegura = Math.min(paginaActual, totalPaginas);
+  const indiceInicio = (paginaSegura - 1) * itemsPorPagina;
+  const indiceFin = Math.min(indiceInicio + itemsPorPagina, planesFiltrados.length);
+  const planesVisibles = planesFiltrados.slice(indiceInicio, indiceInicio + itemsPorPagina);
+  const hayFiltrosActivos = Boolean(qPlan);
 
-  // Métricas en vivo para las tarjetas superiores estilo Figma
-  const planesPendientes = planes.filter(p => p.estado === 'PENDIENTE').length;
-  const planesRecibidos = planes.filter(p => p.estado === 'RECIBIDO').length;
-  const inversionTotal = planes.reduce(
-    (acc, p) => acc + Number(p.estado === 'RECIBIDO' ? p.totalReal : p.totalEsperado || 0),
-    0
-  );
+  const irAPagina = (nuevaPagina) => {
+    const destino = Math.max(1, Math.min(totalPaginas, nuevaPagina));
+    setPaginaActual(destino);
+    listaPlanesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   return (
     <div className="flex flex-col gap-6 text-slate-800 pb-24 lg:pb-6 font-sans antialiased">
@@ -510,11 +598,15 @@ export default function PlanCompras() {
             </div>
             <input 
               type="text" 
-              placeholder="Buscar proveedor, producto o #..." 
+              placeholder={
+                filtroEstado === 'PENDIENTE'
+                  ? 'Buscar en pendientes...'
+                  : 'Buscar en recibidos...'
+              }
               value={busquedaPlan} 
               onChange={(e) => {
                 setBusquedaPlan(e.target.value);
-                setLimiteVisible(BLOQUE_CARGA);
+                setPaginaActual(1);
               }}
               className="w-full pl-11 pr-9 py-2.5 bg-white border border-slate-200/90 rounded-xl focus:border-emerald-500 focus:ring-3 focus:ring-verde-pastel/30 outline-none text-sm text-slate-800 transition-all shadow-[0_2px_12px_rgba(15,23,42,0.04)] font-medium placeholder:text-slate-400" 
             />
@@ -523,7 +615,7 @@ export default function PlanCompras() {
                 type="button"
                 onClick={() => {
                   setBusquedaPlan('');
-                  setLimiteVisible(BLOQUE_CARGA);
+                  setPaginaActual(1);
                 }}
                 className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
                 title="Limpiar búsqueda"
@@ -536,7 +628,7 @@ export default function PlanCompras() {
           {isAdmin && (
             <button 
               type="button"
-              onClick={() => setIsCreateModalOpen(true)} 
+              onClick={abrirModalCrear} 
               className="bg-verde-pastel hover:bg-[#86e6bb] text-emerald-950 font-extrabold py-2.5 px-5 rounded-xl transition-all flex items-center justify-center gap-2 shadow-2xs text-sm whitespace-nowrap cursor-pointer"
             >
               <FaPlus size={13} /> Nuevo Plan de Compra
@@ -547,11 +639,16 @@ export default function PlanCompras() {
 
       {/* TARJETAS DE RESUMEN SIMÉTRICAS */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-5">
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-[0_6px_24px_rgba(15,23,42,0.05)] flex items-center justify-between gap-3">
+        <div
+          onClick={() => cambiarApartado('PENDIENTE')}
+          className={`bg-white p-5 rounded-2xl border shadow-[0_6px_24px_rgba(15,23,42,0.05)] flex items-center justify-between gap-3 cursor-pointer transition-all ${
+            filtroEstado === 'PENDIENTE' ? 'border-emerald-300 ring-2 ring-verde-pastel/40' : 'border-slate-200/90 hover:border-slate-300'
+          }`}
+        >
           <div className="min-w-0">
             <p className="text-xs sm:text-sm font-semibold text-slate-500 truncate">Pedidos Pendientes</p>
-            <p className={`text-2xl sm:text-3xl font-extrabold mt-1 tracking-tight ${planesPendientes > 0 ? 'text-amber-600' : 'text-slate-900'}`}>
-              {planesPendientes}
+            <p className={`text-2xl sm:text-3xl font-extrabold mt-1 tracking-tight ${resumen.pendientes > 0 ? 'text-amber-600' : 'text-slate-900'}`}>
+              {resumen.pendientes}
             </p>
           </div>
           <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
@@ -559,11 +656,16 @@ export default function PlanCompras() {
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-[0_6px_24px_rgba(15,23,42,0.05)] flex items-center justify-between gap-3">
+        <div
+          onClick={() => cambiarApartado('RECIBIDO')}
+          className={`bg-white p-5 rounded-2xl border shadow-[0_6px_24px_rgba(15,23,42,0.05)] flex items-center justify-between gap-3 cursor-pointer transition-all ${
+            filtroEstado === 'RECIBIDO' ? 'border-emerald-300 ring-2 ring-verde-pastel/40' : 'border-slate-200/90 hover:border-slate-300'
+          }`}
+        >
           <div className="min-w-0">
             <p className="text-xs sm:text-sm font-semibold text-slate-500 truncate">Pedidos Recibidos</p>
             <p className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight">
-              {planesRecibidos}
+              {resumen.recibidos}
             </p>
           </div>
           <div className="w-12 h-12 rounded-xl bg-verde-pastel/40 text-emerald-800 flex items-center justify-center shrink-0">
@@ -575,7 +677,7 @@ export default function PlanCompras() {
           <div className="min-w-0">
             <p className="text-xs sm:text-sm font-semibold text-slate-500 truncate">Inversión en Compras</p>
             <p className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight font-mono">
-              S/ {inversionTotal.toFixed(2)}
+              S/ {Number(resumen.inversionTotal || 0).toFixed(2)}
             </p>
           </div>
           <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
@@ -584,49 +686,66 @@ export default function PlanCompras() {
         </div>
       </div>
 
-      {/* BARRA DE FILTROS POR ESTADO */}
-      {!isLoading && planes.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          {[
-            { id: 'TODOS', label: `Todos (${planes.length})` },
-            { id: 'PENDIENTE', label: `Pendientes (${planesPendientes})` },
-            { id: 'RECIBIDO', label: `Recibidos (${planesRecibidos})` }
-          ].map(tab => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setFiltroEstado(tab.id);
-                setLimiteVisible(BLOQUE_CARGA);
-              }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
-                filtroEstado === tab.id
-                  ? 'bg-verde-pastel text-emerald-950 border-emerald-300 shadow-2xs'
-                  : 'bg-white text-slate-600 border-slate-200/90 hover:bg-slate-50'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+      {/* APARTADOS: PENDIENTES POR RECIBIR vs HISTORIAL DE RECIBIDOS */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-2xl border border-slate-200/90 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => cambiarApartado('PENDIENTE')}
+            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer inline-flex items-center gap-2 ${
+              filtroEstado === 'PENDIENTE'
+                ? 'bg-verde-pastel text-emerald-950 shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <FaClipboardList size={13} />
+            <span>Pendientes por Recibir</span>
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-extrabold ${
+              filtroEstado === 'PENDIENTE'
+                ? 'bg-emerald-950/15 text-emerald-950'
+                : 'bg-amber-50 text-amber-700'
+            }`}>
+              {resumen.pendientes}
+            </span>
+          </button>
 
-          {hayFiltrosActivos && (
-            <button
-              type="button"
-              onClick={() => {
-                setFiltroEstado('TODOS');
-                setBusquedaPlan('');
-                setLimiteVisible(BLOQUE_CARGA);
-              }}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <FaTimes size={10} /> Limpiar
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => cambiarApartado('RECIBIDO')}
+            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer inline-flex items-center gap-2 ${
+              filtroEstado === 'RECIBIDO'
+                ? 'bg-verde-pastel text-emerald-950 shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <FaHistory size={12} />
+            <span>Historial de Recibidos</span>
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-extrabold ${
+              filtroEstado === 'RECIBIDO'
+                ? 'bg-emerald-950/15 text-emerald-950'
+                : 'bg-slate-100 text-slate-600'
+            }`}>
+              {resumen.recibidos}
+            </span>
+          </button>
         </div>
-      )}
+
+        {hayFiltrosActivos && (
+          <button
+            type="button"
+            onClick={() => {
+              setBusquedaPlan('');
+              setPaginaActual(1);
+            }}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <FaTimes size={10} /> Limpiar búsqueda
+          </button>
+        )}
+      </div>
 
       {/* LISTADO DE PLANES EN TARJETAS (1 col celular / 2 cols tablet / 3 cols PC) */}
-      <div className="flex flex-col gap-5">
+      <div ref={listaPlanesRef} className="scroll-mt-4 flex flex-col gap-5">
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 sm:gap-6">
           {isLoading ? (
             [...Array(6)].map((_, i) => (
@@ -654,17 +773,25 @@ export default function PlanCompras() {
           ) : planesFiltrados.length === 0 ? (
             <div className="col-span-full py-16 px-6 text-center bg-white border border-slate-200/90 rounded-2xl shadow-[0_6px_28px_rgba(15,23,42,0.05)] flex flex-col items-center justify-center">
               <div className="w-16 h-16 rounded-2xl bg-verde-pastel/35 text-emerald-800 flex items-center justify-center mb-4">
-                <FaClipboardList className="text-3xl" />
+                {filtroEstado === 'PENDIENTE' ? (
+                  <FaClipboardList className="text-3xl" />
+                ) : (
+                  <FaHistory className="text-3xl" />
+                )}
               </div>
               <p className="text-base font-bold text-slate-800">
                 {hayFiltrosActivos
-                  ? 'No se encontraron pedidos con ese filtro'
-                  : 'No hay planes de compra registrados'}
+                  ? 'No se encontraron pedidos con esa búsqueda'
+                  : filtroEstado === 'PENDIENTE'
+                  ? 'No tienes pedidos pendientes por recibir'
+                  : 'Aún no hay pedidos en el historial de recibidos'}
               </p>
               <p className="text-sm text-slate-500 font-medium mt-1">
                 {hayFiltrosActivos
-                  ? 'Prueba limpiar el buscador o cambiar el filtro de estado.'
-                  : 'Comienza creando una nueva orden de pedido para abastecer tu inventario.'}
+                  ? 'Prueba limpiar el buscador o cambiar de apartado.'
+                  : filtroEstado === 'PENDIENTE'
+                  ? 'Crea un nuevo plan de compra cuando necesites reponer mercadería.'
+                  : 'Cuando confirmes la llegada de un pedido pendiente aparecerá aquí.'}
               </p>
             </div>
           ) : (
@@ -709,15 +836,20 @@ export default function PlanCompras() {
                       <FaCalendarAlt className="text-slate-400 shrink-0" size={11} /> 
                       Creado: {new Date(plan.fechaCreacion).toLocaleDateString('es-PE')}
                     </span>
-                    {plan.fechaEsperada && (
+                    {plan.estado === 'RECIBIDO' && plan.fechaRecibido ? (
+                      <span className="inline-flex items-center gap-1.5 bg-emerald-50/70 text-emerald-800 px-2.5 py-1 rounded-lg border border-emerald-200/70">
+                        <FaCheck className="text-emerald-600 shrink-0" size={10} /> 
+                        Recibido: {new Date(plan.fechaRecibido).toLocaleDateString('es-PE')}
+                      </span>
+                    ) : plan.fechaEsperada ? (
                       <span className="inline-flex items-center gap-1.5 bg-amber-50/70 text-amber-800 px-2.5 py-1 rounded-lg border border-amber-200/70">
                         <FaCalendarAlt className="text-amber-500 shrink-0" size={11} /> 
                         Esperado: {new Date(plan.fechaEsperada).toLocaleDateString('es-PE')}
                       </span>
-                    )}
+                    ) : null}
                   </div>
 
-                  {/* Lista de productos del pedido (con badges de Gratis y faltantes) */}
+                  {/* Lista de productos del pedido (con badges de Gratis, vencimiento y faltantes) */}
                   <div className="bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/70 mb-4 space-y-2 max-h-36 overflow-y-auto pr-1.5 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar-thumb]:rounded-full">
                     {(plan.detalles || []).map((det) => {
                       const esGratis = Number(det.precioCompra || 0) === 0;
@@ -743,17 +875,18 @@ export default function PlanCompras() {
                             >
                               {det.producto?.nombre || 'Producto'}
                             </span>
-                            {esGratis && (
-                              <span className="inline-flex items-center gap-1 mt-0.5 text-[10px] font-extrabold text-purple-800 bg-purple-50 border border-purple-200 px-1.5 py-0.5 rounded">
-                                <FaGift size={9} /> GRATIS
-                              </span>
-                            )}
-
-                            {plan.estado === 'RECIBIDO' && det.fechaVencimiento && !noLlego && (
-                              <span className="inline-flex items-center gap-1 mt-0.5 ml-1 text-[10px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded font-mono">
-                                <FaCalendarAlt size={8} className="text-slate-400" /> Vence: {formatearFechaCorta(det.fechaVencimiento)}
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {esGratis && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-purple-800 bg-purple-50 border border-purple-200 px-1.5 py-0.5 rounded">
+                                  <FaGift size={9} /> GRATIS
+                                </span>
+                              )}
+                              {plan.estado === 'RECIBIDO' && det.fechaVencimiento && !noLlego && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded font-mono">
+                                  <FaCalendarAlt size={8} className="text-slate-400" /> Vence: {formatearFechaCorta(det.fechaVencimiento)}
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           <span
@@ -802,27 +935,91 @@ export default function PlanCompras() {
           )}
         </div>
 
-        {/* PIE DE PAGINACIÓN PROGRESIVA CENTRADO Y CON ESPACIO (30 EN 30) */}
+        {/* BARRA DE PAGINACIÓN: ELEMENTOS POR PÁGINA (20/30/40/50) + SELECTOR DE PÁGINA + FLECHAS */}
         {!isLoading && planesFiltrados.length > 0 && (
-          <div className="px-5 py-5 bg-white border border-slate-200/90 rounded-2xl shadow-2xs flex flex-col items-center justify-center gap-3 text-center">
-            <p className="text-xs sm:text-sm font-semibold text-slate-500">
-              Mostrando <strong className="text-slate-800">{planesVisibles.length}</strong> de{' '}
-              <strong className="text-slate-800">{planesFiltrados.length}</strong> pedido(s)
-              {hayFiltrosActivos ? ' filtrados' : ''}
-            </p>
+          <div className="px-4 sm:px-5 py-3.5 bg-white border border-slate-200/90 rounded-2xl shadow-2xs flex flex-col md:flex-row items-center justify-between gap-3.5">
+            
+            {/* Izquierda: Selector de cantidad por vista + rango mostrado */}
+            <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 text-xs sm:text-sm">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-500">Mostrar</span>
+                <select
+                  value={itemsPorPagina}
+                  onChange={(e) => {
+                    setItemsPorPagina(Number(e.target.value));
+                    setPaginaActual(1);
+                  }}
+                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-verde-pastel/40 cursor-pointer shadow-2xs"
+                >
+                  {[20, 30, 40, 50].map((cantidad) => (
+                    <option key={cantidad} value={cantidad}>
+                      {cantidad}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {restantesPorCargar > 0 && (
-              <button
-                type="button"
-                onClick={() => setLimiteVisible(prev => prev + BLOQUE_CARGA)}
-                className="inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold text-emerald-950 bg-verde-pastel hover:bg-[#86e6bb] px-6 py-2.5 rounded-xl transition-all shadow-2xs cursor-pointer"
-              >
-                <FaChevronDown size={12} />
-                <span>
-                  Cargar {Math.min(BLOQUE_CARGA, restantesPorCargar)} pedido{Math.min(BLOQUE_CARGA, restantesPorCargar) === 1 ? '' : 's'} más
+              <span className="hidden sm:inline text-slate-300">|</span>
+
+              <p className="font-semibold text-slate-500">
+                Mostrando{' '}
+                <strong className="text-slate-800 font-mono">
+                  {indiceInicio + 1}–{indiceFin}
+                </strong>{' '}
+                de{' '}
+                <strong className="text-slate-800 font-mono">
+                  {planesFiltrados.length}
+                </strong>{' '}
+                pedido{planesFiltrados.length === 1 ? '' : 's'}{' '}
+                {filtroEstado === 'PENDIENTE' ? 'pendiente' : 'recibido'}
+                {planesFiltrados.length === 1 ? '' : 's'}
+                {hayFiltrosActivos ? ' filtrados' : ''}
+              </p>
+            </div>
+
+            {/* Derecha: Página [N ▼] de Total + Flechas < > */}
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 text-xs sm:text-sm">
+                <span className="font-semibold text-slate-500">Página</span>
+                <select
+                  value={paginaSegura}
+                  onChange={(e) => irAPagina(Number(e.target.value))}
+                  aria-label="Seleccionar página"
+                  className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-extrabold text-emerald-950 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-verde-pastel/40 cursor-pointer shadow-2xs font-mono"
+                >
+                  {Array.from({ length: totalPaginas }, (_, idx) => idx + 1).map((num) => (
+                    <option key={num} value={num}>
+                      {num}
+                    </option>
+                  ))}
+                </select>
+                <span className="font-semibold text-slate-500">
+                  de <strong className="text-slate-800 font-mono">{totalPaginas}</strong>
                 </span>
-              </button>
-            )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={paginaSegura <= 1}
+                  onClick={() => irAPagina(paginaSegura - 1)}
+                  title="Página anterior"
+                  className="w-9 h-9 rounded-xl bg-white hover:bg-verde-pastel/35 text-slate-700 hover:text-emerald-950 border border-slate-200 flex items-center justify-center transition-colors shadow-2xs disabled:opacity-35 disabled:hover:bg-white disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <FaChevronLeft size={12} />
+                </button>
+                <button
+                  type="button"
+                  disabled={paginaSegura >= totalPaginas}
+                  onClick={() => irAPagina(paginaSegura + 1)}
+                  title="Página siguiente"
+                  className="w-9 h-9 rounded-xl bg-white hover:bg-verde-pastel/35 text-slate-700 hover:text-emerald-950 border border-slate-200 flex items-center justify-center transition-colors shadow-2xs disabled:opacity-35 disabled:hover:bg-white disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <FaChevronRight size={12} />
+                </button>
+              </div>
+            </div>
+
           </div>
         )}
       </div>
@@ -863,14 +1060,15 @@ export default function PlanCompras() {
                   {/* SECCIÓN 1: DATOS DEL PEDIDO */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     
-                    {/* Buscador Dinámico de Proveedores (cierre confiable por clic externo) */}
+                    {/* Buscador Dinámico de Proveedores */}
                     <div ref={provDropdownRef} className="relative">
                       <label className="block text-xs font-bold text-slate-700 mb-1 uppercase tracking-wider">Proveedor *</label>
                       <div className="relative">
                         <FaSearch className="absolute left-3.5 top-3 text-slate-400" size={14} />
                         <input 
                           type="text" 
-                          placeholder="Buscar proveedor..." 
+                          placeholder={isLoadingCatalogos ? 'Cargando proveedores...' : 'Buscar proveedor...'} 
+                          disabled={isLoadingCatalogos}
                           value={busquedaProv}
                           onChange={(e) => { 
                             const valor = e.target.value;
@@ -881,7 +1079,7 @@ export default function PlanCompras() {
                             }
                           }}
                           onFocus={() => setShowProvDropdown(true)}
-                          className="w-full pl-10 pr-8 py-2.5 bg-slate-50/70 focus:bg-white border border-slate-200 rounded-xl focus:border-emerald-500 focus:ring-3 focus:ring-verde-pastel/30 outline-none text-slate-900 text-sm font-medium transition-all" 
+                          className="w-full pl-10 pr-8 py-2.5 bg-slate-50/70 focus:bg-white border border-slate-200 rounded-xl focus:border-emerald-500 focus:ring-3 focus:ring-verde-pastel/30 outline-none text-slate-900 text-sm font-medium transition-all disabled:opacity-60" 
                         />
                         {busquedaProv && (
                           <button
@@ -902,7 +1100,7 @@ export default function PlanCompras() {
                       </p>
 
                       <AnimatePresence>
-                        {showProvDropdown && (
+                        {showProvDropdown && !isLoadingCatalogos && (
                           <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} 
                             className="absolute z-30 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-[0_12px_32px_rgba(15,23,42,0.14)] max-h-52 overflow-y-auto divide-y divide-slate-100">
                             {proveedoresFiltrados.length === 0 ? (
@@ -938,13 +1136,15 @@ export default function PlanCompras() {
                     </div>
                   </div>
 
-                  {/* SECCIÓN 2: AGREGAR PRODUCTOS Y OFERTAS (BUSCADOR A ANCHO COMPLETO + LISTA EXPANDIBLE) */}
+                  {/* SECCIÓN 2: AGREGAR PRODUCTOS Y OFERTAS */}
                   <div className="p-4 sm:p-5 bg-slate-50/80 rounded-xl border border-slate-200/80 space-y-3.5">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div>
                         <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Productos del Pedido</h3>
                         <p className="text-xs text-slate-500 mt-0.5 font-medium">
-                          {itemTemp.esRegalo
+                          {isLoadingCatalogos
+                            ? 'Cargando catálogo de productos...'
+                            : itemTemp.esRegalo
                             ? 'Mostrando todo el catálogo para elegir el producto de bonificación.'
                             : formData.proveedorId
                             ? `Mostrando ${productosBaseModal.length} producto(s) de este proveedor (ordenados por menor stock).`
@@ -952,7 +1152,6 @@ export default function PlanCompras() {
                         </p>
                       </div>
 
-                      {/* Interruptor de Oferta / Regalo (Gratis S/ 0.00) */}
                       <button
                         type="button"
                         onClick={toggleModoRegalo}
@@ -982,7 +1181,14 @@ export default function PlanCompras() {
                         <FaSearch className="absolute left-3.5 top-3.5 text-slate-400" size={13} />
                         <input 
                           type="text" 
-                          placeholder={itemTemp.esRegalo ? 'Buscar producto de regalo por nombre o código...' : 'Buscar producto por nombre o código...'} 
+                          disabled={isLoadingCatalogos}
+                          placeholder={
+                            isLoadingCatalogos
+                              ? 'Cargando productos...'
+                              : itemTemp.esRegalo
+                              ? 'Buscar producto de regalo por nombre o código...'
+                              : 'Buscar producto por nombre o código...'
+                          } 
                           value={busquedaProd}
                           onChange={(e) => {
                             setBusquedaProd(e.target.value);
@@ -990,7 +1196,7 @@ export default function PlanCompras() {
                             setShowProdDropdown(true);
                           }}
                           onFocus={() => setShowProdDropdown(true)}
-                          className="w-full pl-9 pr-9 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 font-medium outline-none focus:border-emerald-500 focus:ring-2 focus:ring-verde-pastel/35 transition-all" 
+                          className="w-full pl-9 pr-9 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 font-medium outline-none focus:border-emerald-500 focus:ring-2 focus:ring-verde-pastel/35 transition-all disabled:opacity-60" 
                         />
                         {busquedaProd && (
                           <button
@@ -1008,9 +1214,8 @@ export default function PlanCompras() {
                         )}
                       </div>
 
-                      {/* Lista en flujo natural (NUNCA se recorta contra el borde inferior del modal) */}
                       <AnimatePresence>
-                        {showProdDropdown && (
+                        {showProdDropdown && !isLoadingCatalogos && (
                           <motion.div
                             initial={{ opacity: 0, height: 0 }}
                             animate={{ opacity: 1, height: 'auto' }}
@@ -1074,7 +1279,7 @@ export default function PlanCompras() {
                       </AnimatePresence>
                     </div>
 
-                    {/* FILA 2: CANTIDAD, COSTO UNITARIO Y BOTÓN AGREGAR BIEN PROPORCIONADOS */}
+                    {/* FILA 2: CANTIDAD, COSTO UNITARIO Y BOTÓN AGREGAR */}
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                       <div className="sm:col-span-4">
                         <input 
@@ -1186,7 +1391,7 @@ export default function PlanCompras() {
         )}
       </AnimatePresence>
 
-      {/* MODAL 2: RECIBIR PEDIDO (SOLO DISMINUIR HASTA 0 + BOTÓN RÁPIDO "SIN STOCK") */}
+      {/* MODAL 2: RECIBIR PEDIDO (SOLO DISMINUIR HASTA 0 + SIN STOCK + FECHA VENCIMIENTO) */}
       <AnimatePresence>
         {receivingPlan && (
           <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-[80] flex items-center justify-center p-4">
@@ -1288,7 +1493,6 @@ export default function PlanCompras() {
                             </p>
                           </div>
 
-                          {/* Controles táctiles para disminuir hasta 0 (tope máximo = cantidadEsperada) */}
                           <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end shrink-0">
                             <div className="inline-flex items-center border border-slate-200 rounded-xl bg-white p-0.5 shadow-2xs">
                               <button
@@ -1319,7 +1523,6 @@ export default function PlanCompras() {
                               </button>
                             </div>
 
-                            {/* Atajos rápidos: Mitad (si pidió >= 2) y Sin stock */}
                             <div className="flex items-center gap-1.5">
                               {item.cantidadEsperada >= 2 && item.cantidadEsperada % 2 === 0 && !esSinStock && cantActual === item.cantidadEsperada && (
                                 <button
