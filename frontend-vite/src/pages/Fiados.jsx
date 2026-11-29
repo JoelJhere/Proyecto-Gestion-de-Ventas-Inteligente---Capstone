@@ -5,7 +5,8 @@ import toast from 'react-hot-toast';
 import { 
   FaSearch, FaUser, FaWhatsapp, FaMoneyBillWave, FaCalendarAlt, 
   FaCheckCircle, FaShoppingBag, FaFileInvoiceDollar, FaTimes, 
-  FaBell, FaExclamationTriangle, FaTrash, FaEdit, FaChevronDown
+  FaBell, FaExclamationTriangle, FaTrash, FaEdit, FaChevronDown,
+  FaChevronLeft, FaChevronRight
 } from 'react-icons/fa';
 import { useBusiness } from '../context/BusinessContext';
 
@@ -53,8 +54,10 @@ export default function Fiados() {
   // Candado síncrono anti-spam / doble clic
   const accionEnCursoRef = useRef(false);
 
-  // Paginación progresiva (30 en 30)
-  const [limiteVisible, setLimiteVisible] = useState(BLOQUE_CARGA);
+  // Paginación de fiados (20/30/40/50) y carga del directorio
+  const [paginaActual, setPaginaActual] = useState(1);
+  const [itemsPorPagina, setItemsPorPagina] = useState(20);
+  const listaFiadosRef = useRef(null);
   const [limiteDirectorio, setLimiteDirectorio] = useState(BLOQUE_CARGA);
 
   // Traemos el nombre del negocio configurado
@@ -287,8 +290,18 @@ export default function Fiados() {
       (f.cliente.telefono && f.cliente.telefono.includes(qBusqueda))
     );
   });
-  const fiadosVisibles = fiadosFiltrados.slice(0, limiteVisible);
-  const restantesFiados = fiadosFiltrados.length - fiadosVisibles.length;
+  const totalPaginas = Math.max(1, Math.ceil(fiadosFiltrados.length / itemsPorPagina));
+  const paginaSegura = Math.min(paginaActual, totalPaginas);
+  const indiceInicio = (paginaSegura - 1) * itemsPorPagina;
+  const indiceFin = Math.min(indiceInicio + itemsPorPagina, fiadosFiltrados.length);
+  const fiadosVisibles = fiadosFiltrados.slice(indiceInicio, indiceInicio + itemsPorPagina);
+
+  const irAPagina = (nuevaPagina) => {
+    const destino = Math.max(1, Math.min(totalPaginas, nuevaPagina));
+    setPaginaActual(destino);
+    listaFiadosRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const hayFiltrosActivos = filtroEstado !== 'TODOS' || qBusqueda !== '';
 
   const qDirectorio = busquedaDirectorio.trim().toLowerCase();
@@ -332,7 +345,7 @@ export default function Fiados() {
               value={busqueda} 
               onChange={(e) => {
                 setBusqueda(e.target.value);
-                setLimiteVisible(BLOQUE_CARGA);
+                setPaginaActual(1);
               }}
               className="w-full pl-11 pr-9 py-2.5 bg-white border border-slate-200/90 rounded-xl focus:border-emerald-500 focus:ring-3 focus:ring-verde-pastel/30 outline-none text-slate-800 transition-all shadow-[0_2px_12px_rgba(15,23,42,0.04)] font-medium text-sm placeholder:text-slate-400" 
             />
@@ -341,7 +354,7 @@ export default function Fiados() {
                 type="button"
                 onClick={() => {
                   setBusqueda('');
-                  setLimiteVisible(BLOQUE_CARGA);
+                  setPaginaActual(1);
                 }}
                 className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
                 title="Limpiar búsqueda"
@@ -418,7 +431,7 @@ export default function Fiados() {
               type="button"
               onClick={() => {
                 setFiltroEstado(tab.id);
-                setLimiteVisible(BLOQUE_CARGA);
+                setPaginaActual(1);
               }}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
                 filtroEstado === tab.id
@@ -436,7 +449,7 @@ export default function Fiados() {
               onClick={() => {
                 setFiltroEstado('TODOS');
                 setBusqueda('');
-                setLimiteVisible(BLOQUE_CARGA);
+                setPaginaActual(1);
               }}
               className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -447,7 +460,7 @@ export default function Fiados() {
       )}
 
       {/* LISTADO DE TARJETAS DE FIADOS (1 col celular / 2 cols tablet / 3 cols PC) */}
-      <div className="flex-1 flex flex-col gap-5">
+      <div ref={listaFiadosRef} className="scroll-mt-4 flex-1 flex flex-col gap-5">
         {isLoading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
             {[...Array(3)].map((_, i) => (
@@ -618,26 +631,88 @@ export default function Fiados() {
                   })}
                 </div>
 
-                {/* PIE DE PAGINACIÓN PROGRESIVA CENTRADO Y CON ESPACIO (30 EN 30) */}
-                <div className="px-5 py-5 bg-white border border-slate-200/90 rounded-2xl shadow-2xs flex flex-col items-center justify-center gap-3 text-center">
-                  <p className="text-xs sm:text-sm font-semibold text-slate-500">
-                    Mostrando <strong className="text-slate-800">{fiadosVisibles.length}</strong> de{' '}
-                    <strong className="text-slate-800">{fiadosFiltrados.length}</strong> cuenta(s) pendiente(s)
-                    {hayFiltrosActivos ? ' filtradas' : ''}
-                  </p>
+                {/* BARRA DE PAGINACIÓN: ELEMENTOS POR PÁGINA (20/30/40/50) + SELECTOR DE PÁGINA + FLECHAS */}
+                <div className="px-4 sm:px-5 py-3.5 bg-white border border-slate-200/90 rounded-2xl shadow-2xs flex flex-col md:flex-row items-center justify-between gap-3.5">
+                  
+                  {/* Izquierda: Selector de cantidad por vista + rango mostrado */}
+                  <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 text-xs sm:text-sm">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-slate-500">Mostrar</span>
+                      <select
+                        value={itemsPorPagina}
+                        onChange={(e) => {
+                          setItemsPorPagina(Number(e.target.value));
+                          setPaginaActual(1);
+                        }}
+                        className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-verde-pastel/40 cursor-pointer shadow-2xs"
+                      >
+                        {[20, 30, 40, 50].map((cantidad) => (
+                          <option key={cantidad} value={cantidad}>
+                            {cantidad}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                  {restantesFiados > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setLimiteVisible(prev => prev + BLOQUE_CARGA)}
-                      className="inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold text-emerald-950 bg-verde-pastel hover:bg-[#86e6bb] px-6 py-2.5 rounded-xl transition-all shadow-2xs cursor-pointer"
-                    >
-                      <FaChevronDown size={12} />
-                      <span>
-                        Cargar {Math.min(BLOQUE_CARGA, restantesFiados)} cuenta{Math.min(BLOQUE_CARGA, restantesFiados) === 1 ? '' : 's'} más
+                    <span className="hidden sm:inline text-slate-300">|</span>
+
+                    <p className="font-semibold text-slate-500">
+                      Mostrando{' '}
+                      <strong className="text-slate-800 font-mono">
+                        {indiceInicio + 1}–{indiceFin}
+                      </strong>{' '}
+                      de{' '}
+                      <strong className="text-slate-800 font-mono">
+                        {fiadosFiltrados.length}
+                      </strong>{' '}
+                      cuenta{fiadosFiltrados.length === 1 ? '' : 's'} pendiente{fiadosFiltrados.length === 1 ? '' : 's'}
+                      {hayFiltrosActivos ? ' filtradas' : ''}
+                    </p>
+                  </div>
+
+                  {/* Derecha: Página [N ▼] de Total + Flechas < > */}
+                  <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2 text-xs sm:text-sm">
+                      <span className="font-semibold text-slate-500">Página</span>
+                      <select
+                        value={paginaSegura}
+                        onChange={(e) => irAPagina(Number(e.target.value))}
+                        aria-label="Seleccionar página"
+                        className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-extrabold text-emerald-950 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-verde-pastel/40 cursor-pointer shadow-2xs font-mono"
+                      >
+                        {Array.from({ length: totalPaginas }, (_, idx) => idx + 1).map((num) => (
+                          <option key={num} value={num}>
+                            {num}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="font-semibold text-slate-500">
+                        de <strong className="text-slate-800 font-mono">{totalPaginas}</strong>
                       </span>
-                    </button>
-                  )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={paginaSegura <= 1}
+                        onClick={() => irAPagina(paginaSegura - 1)}
+                        title="Página anterior"
+                        className="w-9 h-9 rounded-xl bg-white hover:bg-verde-pastel/35 text-slate-700 hover:text-emerald-950 border border-slate-200 flex items-center justify-center transition-colors shadow-2xs disabled:opacity-35 disabled:hover:bg-white disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <FaChevronLeft size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={paginaSegura >= totalPaginas}
+                        onClick={() => irAPagina(paginaSegura + 1)}
+                        title="Página siguiente"
+                        className="w-9 h-9 rounded-xl bg-white hover:bg-verde-pastel/35 text-slate-700 hover:text-emerald-950 border border-slate-200 flex items-center justify-center transition-colors shadow-2xs disabled:opacity-35 disabled:hover:bg-white disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <FaChevronRight size={12} />
+                      </button>
+                    </div>
+                  </div>
+
                 </div>
               </>
             )}
