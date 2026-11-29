@@ -125,7 +125,3 @@ npm run dev
 
 ---
 
-## Enlaces y Equipo
-
-* **Aplicación en producción:** `[Enlace de Vercel]`
-* **Desarrollado por:** `[Nombres de los integrantes]`
