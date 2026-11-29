@@ -3,7 +3,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { 
   FaPlus, FaEdit, FaBox, FaBarcode, FaTimes, FaSearch, 
   FaCheck, FaCamera, FaPrint, FaBoxOpen, FaExclamationTriangle,
-  FaPercentage, FaChevronDown, FaTruck, FaCalendarAlt, FaClock, FaTrash
+  FaPercentage, FaChevronDown, FaChevronLeft, FaChevronRight,
+  FaTruck, FaCalendarAlt, FaClock, FaTrash
 } from 'react-icons/fa';
 import { useBusiness } from '../context/BusinessContext';
 import axios from 'axios';
@@ -399,8 +400,9 @@ export default function Productos() {
 
   const { businessConfig, setBusinessConfig } = useBusiness();
 
-  const BLOQUE_CARGA = 30;
-  const [limiteVisible, setLimiteVisible] = useState(BLOQUE_CARGA);
+  const [paginaActual, setPaginaActual] = useState(1);
+  const [itemsPorPagina, setItemsPorPagina] = useState(20);
+  const listaProductosRef = useRef(null);
 
   const autoMargenActivo =
     Boolean(businessConfig?.autoMargenActivo) && Number(businessConfig?.porcentajeGanancia) > 0;
@@ -758,7 +760,7 @@ export default function Productos() {
                 toast.success('Código escaneado exitosamente.', { id: 'prod-scan' });
               } else if (scannerTarget === 'busqueda') {
                 setBusqueda(decodedText);
-                setLimiteVisible(BLOQUE_CARGA);
+                setPaginaActual(1);
                 toast.success('Buscando producto...', { id: 'prod-scan' });
               }
             },
@@ -1069,8 +1071,17 @@ export default function Productos() {
 
   const sinProveedorCount = productos.filter(p => !p.proveedorId).length;
   const hayFiltrosActivos = filtroProveedor !== 'TODOS' || soloStockBajo || soloPorVencer || busqueda.trim() !== '';
-  const productosVisibles = productosFiltrados.slice(0, limiteVisible);
-  const restantesPorCargar = productosFiltrados.length - productosVisibles.length;
+  const totalPaginas = Math.max(1, Math.ceil(productosFiltrados.length / itemsPorPagina));
+  const paginaSegura = Math.min(paginaActual, totalPaginas);
+  const indiceInicio = (paginaSegura - 1) * itemsPorPagina;
+  const indiceFin = Math.min(indiceInicio + itemsPorPagina, productosFiltrados.length);
+  const productosVisibles = productosFiltrados.slice(indiceInicio, indiceInicio + itemsPorPagina);
+
+  const irAPagina = (nuevaPagina) => {
+    const destino = Math.max(1, Math.min(totalPaginas, nuevaPagina));
+    setPaginaActual(destino);
+    listaProductosRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   // Métricas en vivo para las tarjetas superiores
   const productosActivos = productos.filter(p => p.estado);
@@ -1194,7 +1205,7 @@ export default function Productos() {
               value={busqueda}
               onChange={(e) => {
                 setBusqueda(e.target.value);
-                setLimiteVisible(BLOQUE_CARGA);
+                setPaginaActual(1);
               }}
               className={`w-full pl-11 ${busqueda ? 'pr-20' : 'pr-12'} py-2.5 bg-white border border-slate-200/90 rounded-xl focus:border-emerald-500 focus:ring-3 focus:ring-verde-pastel/30 outline-none text-sm text-slate-800 transition-all shadow-[0_2px_12px_rgba(15,23,42,0.04)] font-medium placeholder:text-slate-400`}
             />
@@ -1205,7 +1216,7 @@ export default function Productos() {
                   type="button"
                   onClick={() => {
                     setBusqueda('');
-                    setLimiteVisible(BLOQUE_CARGA);
+                    setPaginaActual(1);
                   }}
                   className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
                   title="Limpiar búsqueda"
@@ -1282,7 +1293,7 @@ export default function Productos() {
           onClick={() => {
             if (alertasVencimientoCount > 0) {
               setSoloPorVencer(prev => !prev);
-              setLimiteVisible(BLOQUE_CARGA);
+              setPaginaActual(1);
             }
           }}
           className={`bg-white p-5 rounded-2xl border shadow-[0_6px_24px_rgba(15,23,42,0.05)] flex items-center justify-between gap-3 transition-all ${
@@ -1337,7 +1348,7 @@ export default function Productos() {
             sinProveedorCount={sinProveedorCount}
             onChange={(nuevoValor) => {
               setFiltroProveedor(nuevoValor);
-              setLimiteVisible(BLOQUE_CARGA);
+              setPaginaActual(1);
             }}
           />
         </div>
@@ -1347,7 +1358,7 @@ export default function Productos() {
             type="button"
             onClick={() => {
               setSoloStockBajo(prev => !prev);
-              setLimiteVisible(BLOQUE_CARGA);
+              setPaginaActual(1);
             }}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all inline-flex items-center gap-1.5 cursor-pointer ${
               soloStockBajo
@@ -1363,7 +1374,7 @@ export default function Productos() {
             type="button"
             onClick={() => {
               setSoloPorVencer(prev => !prev);
-              setLimiteVisible(BLOQUE_CARGA);
+              setPaginaActual(1);
             }}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all inline-flex items-center gap-1.5 cursor-pointer ${
               soloPorVencer
@@ -1383,7 +1394,7 @@ export default function Productos() {
                 setSoloStockBajo(false);
                 setSoloPorVencer(false);
                 setBusqueda('');
-                setLimiteVisible(BLOQUE_CARGA);
+                setPaginaActual(1);
               }}
               className="px-3 py-2 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -1394,7 +1405,10 @@ export default function Productos() {
       </div>
 
       {/* LISTADO RESPONSIVE: TARJETAS EN CELULAR/TABLET (< 1024px) + TABLA EN ESCRITORIO (>= 1024px) */}
-      <div className="lg:bg-white lg:border lg:border-slate-200/90 lg:rounded-2xl lg:shadow-[0_6px_28px_rgba(15,23,42,0.06)] overflow-hidden">
+      <div
+        ref={listaProductosRef}
+        className="scroll-mt-4 lg:bg-white lg:border lg:border-slate-200/90 lg:rounded-2xl lg:shadow-[0_6px_28px_rgba(15,23,42,0.06)] overflow-hidden"
+      >
 
         {/* VISTA CELULAR (1 col) Y TABLET VERTICAL (2 cols) */}
         <div className="lg:hidden grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -1663,27 +1677,89 @@ export default function Productos() {
           </table>
         </div>
 
-        {/* PIE DE PAGINACIÓN PROGRESIVA CENTRADO (30 EN 30) */}
+        {/* BARRA DE PAGINACIÓN: FILAS POR PÁGINA (20/30/40/50) + SELECTOR DE PÁGINA + FLECHAS */}
         {!isLoading && productosFiltrados.length > 0 && (
-          <div className="mt-4 lg:mt-0 px-5 py-5 bg-white lg:bg-slate-50/80 border border-slate-200/90 lg:border-0 lg:border-t lg:border-slate-100 rounded-2xl lg:rounded-none shadow-2xs lg:shadow-none flex flex-col items-center justify-center gap-3 text-center">
-            <p className="text-xs sm:text-sm font-semibold text-slate-500">
-              Mostrando <strong className="text-slate-800">{productosVisibles.length}</strong> de{' '}
-              <strong className="text-slate-800">{productosFiltrados.length}</strong> producto(s)
-              {hayFiltrosActivos ? ' filtrados' : ''}
-            </p>
+          <div className="mt-4 lg:mt-0 px-4 sm:px-5 py-3.5 bg-white lg:bg-slate-50/80 border border-slate-200/90 lg:border-0 lg:border-t lg:border-slate-100 rounded-2xl lg:rounded-none shadow-2xs lg:shadow-none flex flex-col md:flex-row items-center justify-between gap-3.5">
+            
+            {/* Izquierda: Selector de cantidad por vista + rango mostrado */}
+            <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 text-xs sm:text-sm">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-500">Mostrar</span>
+                <select
+                  value={itemsPorPagina}
+                  onChange={(e) => {
+                    setItemsPorPagina(Number(e.target.value));
+                    setPaginaActual(1);
+                  }}
+                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-verde-pastel/40 cursor-pointer shadow-2xs"
+                >
+                  {[20, 30, 40, 50].map((cantidad) => (
+                    <option key={cantidad} value={cantidad}>
+                      {cantidad}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {restantesPorCargar > 0 && (
-              <button
-                type="button"
-                onClick={() => setLimiteVisible(prev => prev + BLOQUE_CARGA)}
-                className="inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold text-emerald-950 bg-verde-pastel hover:bg-[#86e6bb] px-6 py-2.5 rounded-xl transition-all shadow-2xs cursor-pointer"
-              >
-                <FaChevronDown size={12} />
-                <span>
-                  Cargar {Math.min(BLOQUE_CARGA, restantesPorCargar)} producto{Math.min(BLOQUE_CARGA, restantesPorCargar) === 1 ? '' : 's'} más
+              <span className="hidden sm:inline text-slate-300">|</span>
+
+              <p className="font-semibold text-slate-500">
+                Mostrando{' '}
+                <strong className="text-slate-800 font-mono">
+                  {indiceInicio + 1}–{indiceFin}
+                </strong>{' '}
+                de{' '}
+                <strong className="text-slate-800 font-mono">
+                  {productosFiltrados.length}
+                </strong>{' '}
+                producto{productosFiltrados.length === 1 ? '' : 's'}
+                {hayFiltrosActivos ? ' filtrados' : ''}
+              </p>
+            </div>
+
+            {/* Derecha: Página [N ▼] de Total + Flechas < > */}
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 text-xs sm:text-sm">
+                <span className="font-semibold text-slate-500">Página</span>
+                <select
+                  value={paginaSegura}
+                  onChange={(e) => irAPagina(Number(e.target.value))}
+                  aria-label="Seleccionar página"
+                  className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-extrabold text-emerald-950 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-verde-pastel/40 cursor-pointer shadow-2xs font-mono"
+                >
+                  {Array.from({ length: totalPaginas }, (_, idx) => idx + 1).map((num) => (
+                    <option key={num} value={num}>
+                      {num}
+                    </option>
+                  ))}
+                </select>
+                <span className="font-semibold text-slate-500">
+                  de <strong className="text-slate-800 font-mono">{totalPaginas}</strong>
                 </span>
-              </button>
-            )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={paginaSegura <= 1}
+                  onClick={() => irAPagina(paginaSegura - 1)}
+                  title="Página anterior"
+                  className="w-9 h-9 rounded-xl bg-white hover:bg-verde-pastel/35 text-slate-700 hover:text-emerald-950 border border-slate-200 flex items-center justify-center transition-colors shadow-2xs disabled:opacity-35 disabled:hover:bg-white disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <FaChevronLeft size={12} />
+                </button>
+                <button
+                  type="button"
+                  disabled={paginaSegura >= totalPaginas}
+                  onClick={() => irAPagina(paginaSegura + 1)}
+                  title="Página siguiente"
+                  className="w-9 h-9 rounded-xl bg-white hover:bg-verde-pastel/35 text-slate-700 hover:text-emerald-950 border border-slate-200 flex items-center justify-center transition-colors shadow-2xs disabled:opacity-35 disabled:hover:bg-white disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <FaChevronRight size={12} />
+                </button>
+              </div>
+            </div>
+
           </div>
         )}
       </div>
