@@ -429,7 +429,7 @@ export default function AsistenteIA() {
 
     const textoLimpio = texto
       .replace(/^#{1,6}\s+/gm, '')
-      .replace(/^\s*\*\s+/gm, '• ');
+      .replace(/^\s*[-*]\s+/gm, '• ')
 
     const partes = textoLimpio.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*)/g);
 
