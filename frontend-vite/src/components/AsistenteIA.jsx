@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   FaRobot, FaPaperPlane, FaTrash, FaTimes, FaExclamationTriangle,
   FaClock, FaWallet, FaPlus, FaMinus, FaGripHorizontal,
-  FaChevronLeft, FaChevronRight
+  FaChevronLeft, FaChevronRight, FaLightbulb
 } from 'react-icons/fa';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -74,6 +74,7 @@ export default function AsistenteIA() {
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [mostrarMenuPreguntas, setMostrarMenuPreguntas] = useState(false);
   const [resumenAlertas, setResumenAlertas] = useState({
     saldoCaja: 0,
     cantidadStockCritico: 0,
@@ -128,15 +129,18 @@ export default function AsistenteIA() {
     return () => window.removeEventListener('resize', handleResize);
   }, [chatSize.w, chatSize.h]);
 
-  // Cerrar el chat con tecla Escape
+  // Cerrar menú de sugerencias o chat con tecla Escape
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setIsOpen(false);
+      if (e.key === 'Escape') {
+        if (mostrarMenuPreguntas) setMostrarMenuPreguntas(false);
+        else setIsOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen]);
+  }, [isOpen, mostrarMenuPreguntas]);
 
   // Controla las flechas izquierda/derecha y la rueda del mouse en las sugerencias rápidas
   useEffect(() => {
@@ -427,7 +431,7 @@ export default function AsistenteIA() {
       .replace(/^#{1,6}\s+/gm, '')
       .replace(/^\s*\*\s+/gm, '• ');
 
-    const partes = textoLimpio.split(/(\*\*.*?\*\*)/g);
+    const partes = textoLimpio.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*)/g);
 
     return partes.map((parte, i) => {
       if (parte.startsWith('**') && parte.endsWith('**')) {
@@ -435,6 +439,13 @@ export default function AsistenteIA() {
           <strong key={i} className="font-extrabold text-slate-950">
             {parte.slice(2, -2)}
           </strong>
+        );
+      }
+      if (parte.startsWith('*') && parte.endsWith('*') && parte.length > 2) {
+        return (
+          <em key={i} className="italic text-slate-600">
+            {parte.slice(1, -1)}
+          </em>
         );
       }
       return <span key={i}>{parte.replace(/\*\*/g, '')}</span>;
@@ -445,6 +456,7 @@ export default function AsistenteIA() {
     if (enviandoRef.current || isTyping) return;
     const pregunta = (textoConsulta || input).trim();
     if (!pregunta) return;
+    setMostrarMenuPreguntas(false);
 
     const historialPrevio = mensajes.slice(-6);
     setMensajes(prev => [...prev, { role: 'user', text: pregunta }]);
@@ -489,9 +501,40 @@ export default function AsistenteIA() {
 
   const preguntasRapidas = [
     '¿Qué tal me fue en esta semana?',
+    '¿Qué productos están por vencer?',
     '¿Qué productos debería comprar pronto?',
-    '¿Qué productos me dejan más ganancia?',
+    '¿Cuánto gané esta semana?',
     '¿Quiénes me deben fiado actualmente?'
+  ];
+
+  const categoriasPreguntas = [
+    {
+      titulo: 'Ventas y Ganancias',
+      preguntas: [
+        '¿Qué tal me fue en esta semana comparado con la anterior?',
+        '¿Cuánto gané realmente esta semana?',
+        '¿Qué productos me dejan más ganancia?',
+        '¿Cuánto vendió cada vendedor esta semana?'
+      ]
+    },
+    {
+      titulo: 'Inventario y Vencimientos',
+      preguntas: [
+        '¿Qué productos están vencidos o por vencer?',
+        '¿Qué productos tienen stock bajo y debo comprar?',
+        '¿Qué productos tengo parados sin venderse?',
+        '¿Qué mermas o bajas tuve últimamente?'
+      ]
+    },
+    {
+      titulo: 'Fiados, Caja y Proveedores',
+      preguntas: [
+        '¿Quiénes me deben fiado actualmente?',
+        '¿Cómo va mi saldo de caja y últimos gastos?',
+        '¿Qué pedidos tengo pendientes por llegar?',
+        'Muéstrame los teléfonos de mis proveedores'
+      ]
+    }
   ];
 
   const totalAlertas = (resumenAlertas.cantidadStockCritico || 0) + (resumenAlertas.cantidadFiadosVencidos || 0);
@@ -746,8 +789,59 @@ export default function AsistenteIA() {
               )}
             </div>
 
-            {/* CAJA DE TEXTO INFERIOR + TIRADOR DE ESQUINA PARA REDIMENSIONAR */}
+            {/* CAJA DE TEXTO INFERIOR + MENÚ DE PREGUNTAS + TIRADOR DE ESQUINA */}
             <div className="relative bg-white border-t border-slate-200 shrink-0">
+              {/* Menú flotante de preguntas sugeridas por categoría */}
+              <AnimatePresence>
+                {mostrarMenuPreguntas && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.98 }}
+                    transition={{ duration: 0.15 }}
+                    className="absolute bottom-full left-2.5 right-2.5 mb-2 z-30 bg-white border border-slate-200 rounded-2xl shadow-[0_12px_36px_rgba(15,23,42,0.18)] overflow-hidden flex flex-col max-h-64"
+                  >
+                    <div className="px-3.5 py-2.5 bg-neutral-950 text-white flex items-center justify-between gap-2 shrink-0">
+                      <span className="text-xs font-extrabold flex items-center gap-1.5">
+                        <FaLightbulb className="text-verde-pastel shrink-0" size={12} />
+                        ¿Qué puedes preguntarme?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setMostrarMenuPreguntas(false)}
+                        className="text-neutral-400 hover:text-white p-0.5 cursor-pointer"
+                        title="Cerrar menú"
+                      >
+                        <FaTimes size={12} />
+                      </button>
+                    </div>
+
+                    <div className="p-3 overflow-y-auto space-y-3 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar-thumb]:rounded-full">
+                      {categoriasPreguntas.map((cat) => (
+                        <div key={cat.titulo} className="space-y-1.5">
+                          <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                            {cat.titulo}
+                          </p>
+                          <div className="flex flex-col gap-1">
+                            {cat.preguntas.map((preg) => (
+                              <button
+                                key={preg}
+                                type="button"
+                                disabled={isTyping}
+                                onClick={() => enviarConsulta(preg)}
+                                className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-verde-pastel/35 hover:text-emerald-950 border border-slate-200/70 transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                {preg}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -755,9 +849,24 @@ export default function AsistenteIA() {
                 }}
                 className="p-2.5 pr-4 flex items-center gap-2"
               >
+                <button
+                  type="button"
+                  disabled={isTyping}
+                  onClick={() => setMostrarMenuPreguntas(prev => !prev)}
+                  title="Ver preguntas que puedes hacer"
+                  className={`p-2.5 rounded-xl border transition-all shrink-0 cursor-pointer disabled:opacity-40 ${
+                    mostrarMenuPreguntas
+                      ? 'bg-neutral-950 text-verde-pastel border-neutral-950 shadow-2xs'
+                      : 'bg-slate-50 hover:bg-verde-pastel/30 text-slate-600 hover:text-emerald-950 border-slate-200'
+                  }`}
+                >
+                  <FaLightbulb size={13} />
+                </button>
+
                 <input
                   type="text"
                   value={input}
+                  onFocus={() => setMostrarMenuPreguntas(false)}
                   onChange={(e) => setInput(e.target.value)}
                   disabled={isTyping}
                   placeholder="Pregunta sobre ventas, stock o caja..."
